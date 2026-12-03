@@ -1,0 +1,14 @@
+.venv
+.venv312
+__pycache__
+*.pyc
+.git
+.idea
+binary_dataset
+cropped_dataset
+clean_dataset
+dataset
+original_dataset
+1_prepare_faces.py
+2_train_model.py
+3_live_webcam.py

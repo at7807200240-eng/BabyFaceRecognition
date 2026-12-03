@@ -1,0 +1,10 @@
+.venv/
+.venv312/
+.idea/
+__pycache__/
+*.pyc
+raw_dataset/
+cropped_dataset/
+binary_dataset/
+*.keras
+*.tar
