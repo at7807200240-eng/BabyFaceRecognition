@@ -125,19 +125,96 @@ def generate_video_frames():
 def index():
     return """
     <!DOCTYPE html>
-    <html>
+    <html lang="en">
     <head>
+        <meta charset="UTF-8" />
         <title>Baby Distress Monitor</title>
         <style>
             body { background: #0f172a; color: #f8fafc; font-family: system-ui, sans-serif;
-                   display: flex; flex-direction: column; align-items: center; padding: 32px; }
+                   display: flex; flex-direction: column; align-items: center; padding: 32px; margin: 0; }
             h2 { margin-bottom: 16px; font-weight: 600; }
-            img { border-radius: 12px; border: 2px solid #334155; max-width: 100%; }
+            .viewer { position: relative; width: 640px; max-width: 100%; border-radius: 12px;
+                      overflow: hidden; border: 2px solid #334155; background: #020617; }
+            video { width: 100%; display: block; }
+            canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+            #status { margin-top: 16px; font-size: 1.25rem; font-weight: 600; padding: 10px 22px;
+                      border-radius: 8px; background: #1e293b; border: 1px solid #334155; }
+            .distress { color: #f87171; border-color: #ef4444 !important; }
+            .normal { color: #4ade80; border-color: #22c55e !important; }
+            .links { margin-top: 14px; font-size: 0.9rem; color: #94a3b8; }
+            .links a { color: #38bdf8; text-decoration: none; }
         </style>
     </head>
     <body>
         <h2>Baby Distress Monitor (EfficientNetV2B0 + XGBoost)</h2>
-        <img src="/video_feed" width="640" height="480" />
+        <div class="viewer">
+            <video id="webcam" autoplay playsinline muted></video>
+            <canvas id="overlay"></canvas>
+        </div>
+        <div id="status">Requesting camera access...</div>
+        <div class="links">Testing static images? Open <a href="/docs">/docs</a></div>
+
+        <script>
+            const video = document.getElementById("webcam");
+            const overlay = document.getElementById("overlay");
+            const ctx = overlay.getContext("2d");
+            const statusBox = document.getElementById("status");
+            const captureCanvas = document.createElement("canvas");
+            let inFlight = false;
+
+            navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } })
+                .then((stream) => {
+                    video.srcObject = stream;
+                    statusBox.textContent = "Scanning...";
+                    setInterval(sendFrame, 450);
+                })
+                .catch(() => {
+                    statusBox.textContent = "Camera unavailable — use /docs to upload images";
+                });
+
+            async function sendFrame() {
+                if (inFlight || !video.videoWidth) return;
+                inFlight = true;
+
+                captureCanvas.width = video.videoWidth;
+                captureCanvas.height = video.videoHeight;
+                overlay.width = video.videoWidth;
+                overlay.height = video.videoHeight;
+                captureCanvas.getContext("2d").drawImage(video, 0, 0);
+
+                captureCanvas.toBlob(async (blob) => {
+                    const formData = new FormData();
+                    formData.append("file", blob, "frame.jpg");
+                    try {
+                        const res = await fetch("/predict", { method: "POST", body: formData });
+                        const data = await res.json();
+                        const pct = (data.confidence * 100).toFixed(1);
+                        const isDistress = data.prediction === "distress";
+
+                        statusBox.textContent = `${data.prediction.toUpperCase()} (${pct}%)`;
+                        statusBox.className = isDistress ? "distress" : "normal";
+
+                        ctx.clearRect(0, 0, overlay.width, overlay.height);
+                        if (data.box) {
+                            const [x, y, w, h] = data.box;
+                            const color = isDistress ? "#ef4444" : "#22c55e";
+                            ctx.strokeStyle = color;
+                            ctx.lineWidth = 3;
+                            ctx.strokeRect(x, y, w, h);
+
+                            ctx.fillStyle = color;
+                            ctx.fillRect(x, Math.max(0, y - 28), 210, 28);
+                            ctx.fillStyle = "#ffffff";
+                            ctx.font = "bold 15px system-ui, sans-serif";
+                            ctx.fillText(`${data.prediction.toUpperCase()} (${pct}%)`, x + 8, Math.max(19, y - 9));
+                        }
+                    } catch (err) {
+                    } finally {
+                        inFlight = false;
+                    }
+                }, "image/jpeg", 0.85);
+            }
+        </script>
     </body>
     </html>
     """
@@ -160,9 +237,18 @@ async def predict_image(file: UploadFile = File(...)):
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(40, 40))
 
+    box = None
     if len(faces) > 0:
         x, y, fw, fh = max(faces, key=lambda b: b[2] * b[3])
-        crop = img[y : y + fh, x : x + fw]
+        pad_w = int(fw * 0.15)
+        pad_h = int(fh * 0.15)
+        h, w, _ = img.shape
+        x1 = max(0, x - pad_w)
+        y1 = max(0, y - pad_h)
+        x2 = min(w, x + fw + pad_w)
+        y2 = min(h, y + fh + pad_h)
+        crop = img[y1:y2, x1:x2]
+        box = [int(x1), int(y1), int(x2 - x1), int(y2 - y1)]
     else:
         crop = img
 
@@ -187,4 +273,5 @@ async def predict_image(file: UploadFile = File(...)):
             "distress": round(distress_prob, 4),
             "normal": round(normal_prob, 4),
         },
+        "box": box,
     }
